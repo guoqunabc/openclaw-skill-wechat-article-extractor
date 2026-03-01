@@ -22,8 +22,9 @@ import os
 import json
 
 # Noise patterns for image filtering
+# Substring patterns checked against the full URL
 IMG_NOISE = [
-    'static.53ai', 'avatar', 'qrcode', 'icon', 'logo',
+    'static.53ai', '/avatar', '/qrcode', '/icon', '/logo',
     'tab1', 'edit-icon', 'banner-ad', 'promotion', 'wxpay',
     'reward', 'donate', 'mp_profile', 'default_head',
 ]
@@ -102,7 +103,7 @@ def html_to_md(html_str):
     html_str = re.sub(r'<!--.*?-->', '', html_str, flags=re.S)
 
     # Headings
-    for level, tag in [(2, 'h2'), (3, 'h3'), (4, 'h4'), (5, 'h5')]:
+    for level, tag in [(1, 'h1'), (2, 'h2'), (3, 'h3'), (4, 'h4'), (5, 'h5')]:
         prefix = '#' * level
         html_str = re.sub(
             rf'<{tag}[^>]*>(.*?)</{tag}>',
@@ -148,8 +149,10 @@ def html_to_md(html_str):
     )
     html_str = re.sub(r'<code[^>]*>(.*?)</code>', r'`\1`', html_str, flags=re.S)
 
-    # Horizontal rules
+    # Horizontal rules (including WeChat-style · · · dividers in <section> elements)
     html_str = re.sub(r'<hr[^>]*/?>',  '\n\n---\n\n', html_str)
+    # Preserve WeChat section dividers
+    html_str = re.sub(r'<section[^>]*>\s*·\s*·\s*·\s*</section>', '\n\n· · ·\n\n', html_str)
 
     # Images
     def img_replace(m):
@@ -160,6 +163,21 @@ def html_to_md(html_str):
         return ''
 
     html_str = re.sub(r'<img[^>]*/?>',  img_replace, html_str)
+
+    # Tables — convert rows to pipe-separated lines
+    def table_replace(m):
+        rows = re.findall(r'<tr[^>]*>(.*?)</tr>', m.group(0), re.S)
+        lines = []
+        for i, row in enumerate(rows):
+            cells = re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>', row, re.S)
+            cells = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
+            if cells:
+                lines.append('| ' + ' | '.join(cells) + ' |')
+                if i == 0:
+                    lines.append('| ' + ' | '.join(['---'] * len(cells)) + ' |')
+        return '\n\n' + '\n'.join(lines) + '\n\n' if lines else ''
+
+    html_str = re.sub(r'<table[^>]*>.*?</table>', table_replace, html_str, flags=re.S)
 
     # Remove remaining HTML tags
     html_str = re.sub(r'<[^>]+>', '', html_str)
@@ -241,11 +259,13 @@ def extract_metadata(html):
                 metadata['account'] = name
                 break
 
-    # Date
+    # Date — check meta tags and visible text near the title, avoid random dates in scripts
     date_patterns = [
-        r'发布日期[：:]\s*([\d\-/: ]+)',
-        r'(\d{4}[-/]\d{1,2}[-/]\d{1,2})',
         r'<meta[^>]*pubdate[^>]*content="([^"]+)"',
+        r'<meta[^>]*property="article:published_time"[^>]*content="([^"]+)"',
+        r'发布日期[：:]\s*([\d\-/: ]+)',
+        r'<em[^>]*class="[^"]*rich_media_meta[^"]*"[^>]*>\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2})',
+        r'(\d{4}[-/]\d{1,2}[-/]\d{1,2})',
     ]
     for pattern in date_patterns:
         m = re.search(pattern, html)
@@ -382,6 +402,19 @@ def run_tests():
     assert '**作者：** Author' in md
     assert 'https://example.com' in md
     print("  ✓ Markdown assembly")
+
+    # Test table conversion
+    html = '<table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>1</td></tr></table>'
+    md = html_to_md(html)
+    assert '| Name | Value |' in md
+    assert '| A | 1 |' in md
+    print("  ✓ Table conversion")
+
+    # Test h1 handling
+    html = '<h1>Main Title</h1><p>Content</p>'
+    md = html_to_md(html)
+    assert '# Main Title' in md
+    print("  ✓ H1 heading support")
 
     print("\nAll tests passed ✓")
     return 0
